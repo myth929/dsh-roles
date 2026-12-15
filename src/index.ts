@@ -130,6 +130,7 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
   }
   const pending = new Map<string, PendingChild>()
   const convergedRestrictions = new Map<string, () => void>()
+  const maskedOrchestration = new Map<string, () => void>()
   const trackedProviders = new Set<string>()
   const coordinator = new WorkerWriteCoordinator()
   let boundScope: Context | undefined
@@ -157,6 +158,13 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
     disposeRestriction()
   }
 
+  const releaseOrchestrationMask = (agentId: string): void => {
+    const disposeMask = maskedOrchestration.get(agentId)
+    if (disposeMask === undefined) return
+    maskedOrchestration.delete(agentId)
+    disposeMask()
+  }
+
   const agentsService = (target: Context): { get?(id: string): Agent | undefined; list?(): Agent[] } | undefined =>
     (target as unknown as { get?(key: string): { get?(id: string): Agent | undefined; list?(): Agent[] } | undefined }).get?.('agents')
 
@@ -167,12 +175,26 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
     releaseConvergedRestriction(agent.id)
     const managedRole = managedRoleOf(agent)
     if (!orchestrationToolVisible(agent, managedRole)) return
-    if (typeof agent.ctx?.tools?.definitions !== 'function' || typeof agent.ctx?.tools?.restrict !== 'function') return
-    const known = new Set(agent.ctx.tools.definitions(scopeParentOf(agent)).map(definition => definition.name))
+    if (typeof agent.ctx?.tools?.getAll !== 'function' || typeof agent.ctx?.tools?.restrict !== 'function') return
+    const known = new Set(agent.ctx.tools.getAll(scopeParentOf(agent)).map(definition => definition.name))
     const deny = BARE_DELEGATION_TOOLS.filter(toolName => known.has(toolName))
     if (deny.length === 0) return
     convergedRestrictions.set(agent.id, agent.ctx.tools.restrict({ deny }))
     agent.ctx.effect?.(() => () => { convergedRestrictions.delete(agent.id) })
+  }
+
+  // DSH 0.3 removed the registration-time `when` predicate, so a scope that must
+  // not see the orchestration tool masks it as an inherited tool instead. Forked
+  // children keep it: their declared tool list mirrors the parent's.
+  // The mask is dropped before every re-evaluation, so an Agent that switches
+  // preset (or is restored with another role) can regain the tool.
+  const maskOrchestrationTool = (agent: Agent, managedRole?: OrchestrationRole): void => {
+    releaseOrchestrationMask(agent.id)
+    if (orchestrationToolVisible(agent, managedRole ?? managedRoleOf(agent))) return
+    const tools = agent.ctx?.tools
+    if (tools === undefined || typeof tools.restrict !== 'function') return
+    maskedOrchestration.set(agent.id, tools.restrict({ deny: [ORCHESTRATION_TOOL_NAME] }))
+    agent.ctx.effect?.(() => () => { maskedOrchestration.delete(agent.id) })
   }
 
   ctx.effect(() => {
@@ -180,6 +202,7 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
       for (const child of pending.values()) child.releaseWriteReservation?.()
       pending.clear()
       for (const agentId of [...convergedRestrictions.keys()]) releaseConvergedRestriction(agentId)
+      for (const agentId of [...maskedOrchestration.keys()]) releaseOrchestrationMask(agentId)
     }
     return removeRegistration
   }, 'dsh-roles: lifecycle')
@@ -273,11 +296,8 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
       settleExternalChild: settleState,
       managedRoleOf,
       getWorktreeService: () => worktreeService,
-      isVisible: agent => orchestrationToolVisible(agent, managedRoleOf(agent)),
     })
-    const unregister = scope.tools.register(toolDefinition, {
-      when: ({ agent }) => orchestrationToolVisible(agent, managedRoleOf(agent)),
-    })
+    const unregister = scope.tools.register(toolDefinition)
     const removeReminders = installDelegationReminders(scope, {
       tool: toolDefinition,
       isEligibleRoot: agent => managedRoleOf(agent) === undefined && shouldInjectGuidance(agent, undefined),
@@ -290,7 +310,10 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
         ? formatRootSchedulingGuidance(currentConfig().models)
         : '',
     })
-    for (const agent of agentsService(scope)?.list?.() ?? []) convergeBareDelegation(agent)
+    for (const agent of agentsService(scope)?.list?.() ?? []) {
+      maskOrchestrationTool(agent, managedRoleOf(agent))
+      convergeBareDelegation(agent)
+    }
     scope.effect?.(() => () => {
       removeSection()
       removeReminders()
@@ -319,6 +342,7 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
       ...(child.writeScopes === undefined ? {} : { writeScopes: child.writeScopes.map(scope => scope.prefix) }),
     })
     isolateRoleTools(agent, child.state.role, { includeMcp: child.includeMcp, readOnly: child.readOnly })
+    maskOrchestrationTool(agent, child.state.role)
     if (child.state.role === 'fork') convergeBareDelegation(agent)
     if (child.state.role === 'general-purpose' && child.writeScopes !== undefined) {
       enforceWriteScope(agent, child.writeScopes, effectiveSessionCwd(agent.session, process.cwd()))
@@ -355,6 +379,7 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
     const restored = readChildPolicy(agent.session)
     if (restored !== undefined) {
       isolateRoleTools(agent, restored.role, { includeMcp: restored.includeMcp, readOnly: restored.readOnly })
+      maskOrchestrationTool(agent, restored.role)
       if (restored.role === 'fork') convergeBareDelegation(agent)
       if (restored.role === 'general-purpose' && restored.writeScopes !== undefined) {
         enforceWriteScope(
@@ -366,6 +391,7 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
       installStepBudget(agent, restored.role, restored.thoroughness, resolved)
       return undefined
     }
+    maskOrchestrationTool(agent, managedRoleOf(agent))
     convergeBareDelegation(agent)
     return undefined
   }), 'dsh-roles: agent-created')
@@ -373,7 +399,10 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     if ((event as { readonly type: string }).type === 'agent-preset/selected') {
       const agent = agentsService(boundScope ?? ctx)?.get?.(session.id)
-      if (agent !== undefined) convergeBareDelegation(agent)
+      if (agent !== undefined) {
+        maskOrchestrationTool(agent, managedRoleOf(agent))
+        convergeBareDelegation(agent)
+      }
       return
     }
     const child = pending.get(session.id)

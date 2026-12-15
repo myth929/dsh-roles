@@ -5,6 +5,17 @@ All notable changes to `dsh-roles` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.4] - 2026-12-14
+
+### Changed
+
+- **Requires DSH `>=0.3.0-rc.1`** (`engines.dsh` and `dsh.engines.dsh`). 0.2.x is no longer supported: the runtime symbols this bundle imports no longer exist there.
+- Read `Session`, `appendPluginRecord`, and `pluginRecordOf` from `@deepseek-ai/dsh-session-store`; DSH 0.3 moved them out of `@deepseek-ai/dsh-session`, which now publishes types and validators only. Without this the whole bundle failed at import, which also left the internal presets visible in the Agent preset selector and removed the Plugins-page settings card.
+- Detect local subagent providers through `continuable === true` instead of the removed `prepareContinuable()` method. The old check silently classified `spawn`/`fork` as external, so managed children lost their reserved child id, local step budgets, role routing, and fork KV-cache parity.
+- Enumerate tools with `tools.getAll(scope)`; `tools.definitions(scope)` was removed.
+- Mask the orchestration tool per Agent scope with `tools.restrict({ deny })`, because 0.3 removed the registration-time `when` predicate. Forked children keep it so their declared tool list still mirrors the parent's.
+- Read the settings card's model roster from the `models` remote (`remote.models.catalog`); 0.3 removed `remote.session.modelCatalog`, which left the card reporting a partial catalog. The adapter now tolerates an absent `failures` list instead of treating it as a provider failure.
+
 ## [0.0.3] - 2026-11-24
 
 ### Changed

@@ -22,7 +22,7 @@ interface Harness {
   restrict: ReturnType<typeof vi.fn>
   guard: ReturnType<typeof vi.fn>
   listeners: Array<{ event: string; listener: (...args: any[]) => any; options?: unknown }>
-  definitions: string[]
+  toolNames: string[]
 }
 
 function harness(
@@ -38,7 +38,7 @@ function harness(
     session: { id: 'child', header: { version: 4, id: 'child', createdAt: 0, isSeeded: false, cwd: process.cwd(), ...headerOverrides } },
     ctx: {
       tools: {
-        definitions: vi.fn(() => definitions.map(name => ({ name }))),
+        getAll: vi.fn(() => definitions.map(name => ({ name }))),
         restrict,
         guard,
       },
@@ -49,7 +49,7 @@ function harness(
       logger: { warn: vi.fn(), info: vi.fn() },
     },
   } as unknown as Agent
-  return { agent, restrict, guard, listeners, definitions }
+  return { agent, restrict, guard, listeners, toolNames: definitions }
 }
 
 describe('role isolation', () => {
@@ -139,21 +139,21 @@ describe('role isolation', () => {
     bindScopeParent(agentObj, { presetKey: true })
     const restrict = vi.fn(() => () => {})
     const guard = vi.fn(() => () => {})
-    const definitions = vi.fn((scope?: unknown) =>
+    const getAll = vi.fn((scope?: unknown) =>
       scope === agentObj ? [] : scope !== undefined ? [{ name: 'read' }, { name: 'glob' }, { name: 'grep' }] : [{ name: 'bash' }],
     )
     const scopedAgent = Object.assign(agentObj, {
       options: {},
       session: { id: 'child-scoped', header: { version: 4, id: 'child-scoped', createdAt: 0, isSeeded: false, cwd: process.cwd() } },
       ctx: {
-        tools: { definitions, restrict, guard },
+        tools: { getAll, restrict, guard },
         on: vi.fn(() => () => {}),
         logger: { warn: vi.fn(), info: vi.fn() },
       },
     }) as unknown as Agent
     try {
       isolateRoleTools(scopedAgent, 'explore', { includeMcp: false })
-      expect(definitions).toHaveBeenCalledWith({ presetKey: true })
+      expect(getAll).toHaveBeenCalledWith({ presetKey: true })
       expect(restrict).toHaveBeenCalledWith({ allow: ['read', 'glob', 'grep'] })
     } finally {
       await childScope.dispose()

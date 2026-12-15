@@ -2,7 +2,7 @@
 
 import type { BrowserClientContext } from './browser-types.js'
 import { OrchestrationSettingsController, ORCHESTRATION_NS } from './controller.js'
-import type { HostOptionsView, OrchestrationFormValues } from './controller.js'
+import type { HostOptionsView, ModelCatalogView, OrchestrationFormValues } from './controller.js'
 import { en, NS, zh } from './locales.js'
 import type { OrchestrationLocaleKey } from './locales.js'
 import { OrchestrationSettingsCard } from './OrchestrationSettingsCard.js'
@@ -43,7 +43,7 @@ export { OrchestrationSettingsCard } from './OrchestrationSettingsCard.js'
 export { NS, en, zh } from './locales.js'
 
 /** Required browser host services for plugin settings and live model/OAR discovery. */
-export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.session', 'configForms']
+export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.models', 'configForms']
 
 /**
  * Mount the `dsh-roles` configuration form on the DSH Plugins page.
@@ -56,9 +56,21 @@ export function apply(ctx: BrowserClientContext): void {
     ctx.configForms.get<OrchestrationFormValues>(ORCHESTRATION_NS),
     {
       loadCatalog: async () => {
-        const res = await ctx.remote.session.modelCatalog()
+        // DSH 0.3 exposes the model roster on the `models` remote; `session.modelCatalog` is gone.
+        const res = await ctx.remote.models.catalog()
         if (!res.ok) throw new Error(res.error.message)
-        return res.value
+        // `groups` is mandatory: a missing list is a malformed answer, not an empty
+        // catalog. Only `failures` may be omitted, and an absent one must not read
+        // as "some provider failed".
+        const value = res.value as Partial<ModelCatalogView> | undefined
+        if (value === undefined || !Array.isArray(value.groups)) {
+          throw new Error('Malformed model catalog response')
+        }
+        return {
+          ...(value.default === undefined ? {} : { default: value.default }),
+          groups: value.groups,
+          failures: Array.isArray(value?.failures) ? value.failures : [],
+        }
       },
       loadHostOptions: async () => {
         const res = await ctx.connection.rpc.call('/dsh-roles', 'options', {})

@@ -29,7 +29,8 @@ export interface ModelProviderGroup {
 }
 
 export interface ModelCatalogView {
-  readonly default: { readonly provider: string; readonly model: string }
+  /** Default route when the host reports one; DSH 0.3's `models.catalog` may omit it. */
+  readonly default?: { readonly provider: string; readonly model: string }
   readonly groups: readonly ModelProviderGroup[]
   readonly failures: readonly { readonly id: string; readonly name: string; readonly message: string }[]
 }

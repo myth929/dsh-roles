@@ -73,8 +73,9 @@ const patches = [
   { id: 'session-persistence-jsonl', config: { root: process.env.DSH_SESSION_ROOT } },
   ...['tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-skill', 'skill-filesystem', 'agent-instructions']
     .map(id => ({ id, disabled: false })),
-  { id: 'webserver', inject: [], config: { host: '127.0.0.1', port: 0 } },
-  { id: 'web-runtime', inject: [], config: { printUrl: false, openBrowser: false, surfaceContext: true, trustedHosts: [] } },
+  // 0.3.0 reads bind and URL facts from `webStartup`; the stub below supplies them.
+  { id: 'webserver', config: { host: '127.0.0.1', port: 0 } },
+  { id: 'web-runtime', config: { printUrl: false, openBrowser: false, surfaceContext: true } },
   { id: 'connection', inject: ['webServer'], config: { trustedHosts: [] } },
   { id: 'agent-default-model', config: { provider: 'fixture-parent', model: 'parent-model' } },
   { id: 'agent-preset-registry', config: { default: 'standard' } },
@@ -321,6 +322,7 @@ const agents = []
 const ends = []
 try {
   ctx = await boot('orchestration', config, [...profile.layers.flatMap(layer => layer.patches), ...patches], async host => {
+    host.provide('webStartup', { host: '127.0.0.1', port: 0, tls: undefined, publicUrl: undefined, openBrowser: false, trustedHosts: [] })
     host.provide('profileContext', {
       name: 'orchestration',
       dir: directory,
@@ -329,7 +331,8 @@ try {
       cwd: packageRoot,
       home: process.env.DSH_HOME,
       startedBundles: profile.layers.map(layer => layer.packageName),
-      overlays: [],
+      overlayPaths: [],
+      telemetryDisabledEnv: undefined,
     })
     await host.plugin(PluginPackages, { resolution })
   })

@@ -101,7 +101,6 @@ export interface ToolEnvironment {
   /** Resolve the optional official DSH `worktrees` service when installed. */
   getWorktreeService?(): WorktreeServiceLike | undefined
   /** Whether the calling agent may see the tool at all. */
-  isVisible(agent: Agent): boolean
 }
 
 /** Presets mounted only for managed spawn children. */
@@ -297,7 +296,7 @@ function resolveProviderCapabilities(
     getProvider?(name: string): {
       readonly capabilities: SubagentCapabilities
       readonly inheritsParentContext: boolean
-      readonly prepareContinuable?: unknown
+      readonly continuable?: boolean
     } | undefined
   }
   const providerImpl = registry.getProvider?.(provider)
@@ -310,7 +309,7 @@ function resolveProviderCapabilities(
     }
   }
   return {
-    isLocal: typeof providerImpl.prepareContinuable === 'function',
+    isLocal: providerImpl.continuable === true,
     canPreset: providerImpl.capabilities.agentPreset && !providerImpl.inheritsParentContext,
     canAgentOptions: providerImpl.capabilities.agentOptions,
     canDepthLimit: providerImpl.capabilities.depthLimit,

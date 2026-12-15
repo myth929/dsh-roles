@@ -47,7 +47,7 @@ describe('dsh-code-guide environment discovery', () => {
               name: 'spawn',
               capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
               inheritsParentContext: false,
-              prepareContinuable: async () => ({}),
+              continuable: true,
             }
           : undefined,
       },
@@ -57,7 +57,7 @@ describe('dsh-code-guide environment discovery', () => {
       session: { header: { cwd: process.cwd() } },
       ctx: {
         tools: {
-          definitions: () => [
+          getAll: () => [
             { name: 'read' },
             { name: 'orchestrate_subagent' },
             { name: 'mcp__nexus_dsh__list_tools' },

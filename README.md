@@ -10,7 +10,7 @@
 
   <p>
     <a href="https://www.npmjs.com/package/dsh-roles"><img src="https://img.shields.io/npm/v/dsh-roles?style=flat-square&color=3b82f6" alt="npm version"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.1-10b981?style=flat-square" alt="DSH version">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.1-10b981?style=flat-square" alt="DSH version">
     <a href="https://github.com/myth929/dsh-roles/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="License: MIT"></a>
   </p>
 

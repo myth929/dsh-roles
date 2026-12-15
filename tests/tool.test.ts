@@ -56,7 +56,6 @@ function environment(overrides: Partial<ToolEnvironment> = {}, configOverrides: 
       state.settled = true
       settledExternal.push({ childId: state.childId, stopReason })
     },
-    isVisible: () => true,
     ...overrides,
   }
   return { env, registered, released, retained, settledExternal }

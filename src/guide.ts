@@ -58,6 +58,7 @@ const KNOWN_DSH_PACKAGES = [
   '@deepseek-ai/dsh-llm',
   '@deepseek-ai/dsh-scope',
   '@deepseek-ai/dsh-session',
+  '@deepseek-ai/dsh-session-store',
   '@deepseek-ai/dsh-subagent',
   '@deepseek-ai/dsh-system-prompt',
   '@deepseek-ai/dsh-tool-cordis',
@@ -172,7 +173,7 @@ function formatProviderCapabilities(provider: SubagentProvider): string {
   const caps = Object.entries(provider.capabilities)
     .filter(([, supported]) => supported)
     .map(([key]) => key)
-  const mode = typeof provider.prepareContinuable === 'function' ? 'local' : 'external'
+  const mode = provider.continuable === true ? 'local' : 'external'
   return `${provider.name} (${mode}; inheritsContext=${String(provider.inheritsParentContext)}; capabilities=${caps.join(',') || 'none'})`
 }
 
@@ -285,7 +286,7 @@ export function listExternalSubagentProviders(
     for (const name of names) {
       if (name === 'spawn' || name === 'fork') continue
       const provider = subagents.getProvider(name)
-      if (provider === undefined || typeof provider.prepareContinuable === 'function' || provider.inheritsParentContext) {
+      if (provider === undefined || provider.continuable === true || provider.inheritsParentContext) {
         continue
       }
       const meta = loaderMetaMap.get(name)
@@ -367,7 +368,7 @@ function listInspectProviders(ctx: Context): readonly string[] {
 
 function listParentToolsAndMcp(parent: Agent): { readonly tools: readonly string[]; readonly mcpServers: readonly string[] } {
   try {
-    const defs = parent.ctx?.tools?.definitions?.(parent) ?? []
+    const defs = parent.ctx?.tools?.getAll?.(parent) ?? []
     const tools: string[] = []
     const mcpServers = new Set<string>()
     for (const def of defs) {

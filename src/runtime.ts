@@ -6,9 +6,9 @@
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
-import { appendPluginRecord, pluginRecordOf, Session } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session as SessionRecord, SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session/types'
+import { appendPluginRecord, pluginRecordOf, Session } from '@deepseek-ai/dsh-session-store'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ToolExecution, ToolGuardDenial } from '@deepseek-ai/dsh-tools'
 import { DELEGATION_MAX_DEPTH, ORCHESTRATION_ROLES, stepBudget, THOROUGHNESS_LEVELS } from './config.js'
@@ -99,7 +99,7 @@ function presetFallbackPolicy(preset: string | undefined): PersistedChildPolicy 
  * @param session - live child session or test double.
  * @param policy - validated role, budget tier, MCP opt-in, and write scopes.
  */
-export function commitChildPolicy(session: Session, policy: PersistedChildPolicy): void {
+export function commitChildPolicy(session: SessionRecord, policy: PersistedChildPolicy): void {
   if (!(session instanceof Session)) return
   appendPluginRecord(session, CHILD_POLICY_RECORD_TYPE, policy)
 }
@@ -140,7 +140,7 @@ export function readChildPolicy(
 }
 
 function inheritedToolNames(agent: Agent): string[] {
-  return agent.ctx.tools.definitions(scopeParentOf(agent)).map(definition => definition.name)
+  return agent.ctx.tools.getAll(scopeParentOf(agent)).map(definition => definition.name)
 }
 
 function restrictInheritedTools(agent: Agent, allow?: readonly string[], deny?: readonly string[]): void {

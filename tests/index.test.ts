@@ -140,7 +140,7 @@ describe('root scheduling guidance', () => {
                     },
                     ctx: {
                       tools: {
-                        definitions: vi.fn(() => [{ name: 'read' }, { name: 'write' }, { name: 'bash' }]),
+                        getAll: vi.fn(() => [{ name: 'read' }, { name: 'write' }, { name: 'bash' }]),
                         restrict: vi.fn(() => () => {}),
                         guard: vi.fn(() => () => {}),
                       },

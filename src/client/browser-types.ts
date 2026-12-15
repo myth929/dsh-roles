@@ -37,10 +37,8 @@ export interface BrowserClientContext {
     ): () => void
   }
   remote: {
-    session: {
-      modelCatalog(
-        signal?: AbortSignal,
-      ): Promise<{ ok: true; value: ModelCatalogView } | { ok: false; error: { message: string } }>
+    models: {
+      catalog(): Promise<{ ok: true; value: ModelCatalogView } | { ok: false; error: { message: string } }>
     }
     $on(event: RemoteEventName, listener: (...args: unknown[]) => void): () => void
   }
