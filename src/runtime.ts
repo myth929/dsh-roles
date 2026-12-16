@@ -11,7 +11,7 @@ import type {} from '@deepseek-ai/dsh-session/types'
 import { appendPluginRecord, pluginRecordOf, Session } from '@deepseek-ai/dsh-session-store'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ToolExecution, ToolGuardDenial } from '@deepseek-ai/dsh-tools'
-import { DELEGATION_MAX_DEPTH, ORCHESTRATION_ROLES, stepBudget, THOROUGHNESS_LEVELS } from './config.js'
+import { DELEGATION_MAX_DEPTH, ORCHESTRATION_ROLES, roleForPreset, stepBudget, THOROUGHNESS_LEVELS } from './config.js'
 import type { OrchestrationRole, ResolvedConfig, Thoroughness } from './config.js'
 import { GUIDE_TOOL_NAMES } from './guide.js'
 import { CONVERGENCE_DENIAL, convergenceNotice } from './roles.js'
@@ -78,18 +78,8 @@ function isPersistedChildPolicy(value: unknown): value is PersistedChildPolicy {
 }
 
 function presetFallbackPolicy(preset: string | undefined): PersistedChildPolicy | undefined {
-  switch (preset) {
-    case 'dsh-roles-explore':
-      return { version: 1, role: 'explore', thoroughness: 'standard', includeMcp: false }
-    case 'dsh-roles-plan':
-      return { version: 1, role: 'plan', thoroughness: 'standard', includeMcp: false }
-    case 'dsh-roles-general-purpose':
-      return { version: 1, role: 'general-purpose', thoroughness: 'standard', includeMcp: false }
-    case 'dsh-roles-guide':
-      return { version: 1, role: 'dsh-code-guide', thoroughness: 'standard', includeMcp: false }
-    default:
-      return undefined
-  }
+  const role = roleForPreset(preset)
+  return role === undefined ? undefined : { version: 1, role, thoroughness: 'standard', includeMcp: false }
 }
 
 /**

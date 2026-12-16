@@ -12,7 +12,9 @@ import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { registerAntigravityOarFallback } from './antigravity.js'
 import {
   Config as PluginConfigSchema,
+  ORCHESTRATION_PRESETS,
   resolveOrchestrationConfig,
+  roleForPreset,
   unwrapPluginConfig,
 } from './config.js'
 import type { OrchestrationRole, PluginConfigInput, ResolvedConfig } from './config.js'
@@ -35,14 +37,7 @@ export const Config = PluginConfigSchema
 /** Stable prompt section name for the root scheduling policy. */
 export const GUIDANCE_SECTION_NAME = 'dsh-roles:guidance'
 
-/** Internal preset identities mounted for orchestration children; hidden from mode selectors. */
-export const ORCHESTRATION_PRESETS = [
-  'dsh-roles-general-purpose',
-  'dsh-roles-explore',
-  'dsh-roles-plan',
-  'dsh-roles-guide',
-] as const
-const HIDDEN_ORCHESTRATION_PRESETS = new Set<string>(ORCHESTRATION_PRESETS)
+export { ORCHESTRATION_PRESETS }
 const BARE_DELEGATION_TOOLS = ['subagent', 'subagent_fork', 'subagent_oar'] as const
 
 /**
@@ -51,7 +46,7 @@ const BARE_DELEGATION_TOOLS = ['subagent', 'subagent_fork', 'subagent_oar'] as c
  * @returns true when the preset should stay hidden from user-facing mode selectors.
  */
 export function hiddenOrchestrationPreset(id: string): boolean {
-  return HIDDEN_ORCHESTRATION_PRESETS.has(id)
+  return roleForPreset(id) !== undefined
 }
 
 /**
@@ -298,9 +293,18 @@ export function apply(ctx: Context, config: PluginConfigInput = {}): void {
       getWorktreeService: () => worktreeService,
     })
     const unregister = scope.tools.register(toolDefinition)
+    const hasActiveDelegation = (agent: Agent): boolean => {
+      for (const child of pending.values()) {
+        if (child.parentId === agent.id && child.state.delivery === 'parent' && !child.state.settled) {
+          return true
+        }
+      }
+      return false
+    }
     const removeReminders = installDelegationReminders(scope, {
       tool: toolDefinition,
       isEligibleRoot: agent => managedRoleOf(agent) === undefined && shouldInjectGuidance(agent, undefined),
+      hasActiveDelegation,
       getConfig: currentConfig,
     })
     const removeSection = scope.systemPrompt.section({

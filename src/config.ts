@@ -18,6 +18,36 @@ export const THOROUGHNESS_LEVELS = ['quick', 'standard', 'thorough'] as const
 export type OrchestrationRole = typeof ORCHESTRATION_ROLES[number]
 export type ConfigurableModelRole = typeof CONFIGURABLE_MODEL_ROLES[number]
 export type Thoroughness = typeof THOROUGHNESS_LEVELS[number]
+
+/** Internal execution presets mounted for fresh managed roles (`fork` inherits the parent preset). */
+export const ROLE_PRESETS: Readonly<Record<ConfigurableModelRole, string>> = Object.freeze({
+  'general-purpose': 'dsh-roles-general-purpose',
+  explore: 'dsh-roles-explore',
+  plan: 'dsh-roles-plan',
+  'dsh-code-guide': 'dsh-roles-guide',
+})
+
+/** Internal preset identities mounted for orchestration children; hidden from mode selectors. */
+export const ORCHESTRATION_PRESETS = [
+  'dsh-roles-general-purpose',
+  'dsh-roles-explore',
+  'dsh-roles-plan',
+  'dsh-roles-guide',
+] as const
+
+const PRESET_TO_ROLE = new Map<string, ConfigurableModelRole>(
+  (Object.entries(ROLE_PRESETS) as [ConfigurableModelRole, string][]).map(([role, preset]) => [preset, role]),
+)
+
+/** Resolve the internal managed preset for a delegated role (`fork` returns `undefined`). */
+export function presetForRole(role: OrchestrationRole): string | undefined {
+  return role === 'fork' ? undefined : ROLE_PRESETS[role]
+}
+
+/** Resolve the managed role associated with an internal preset id, if any. */
+export function roleForPreset(preset: string | undefined): ConfigurableModelRole | undefined {
+  return preset === undefined ? undefined : PRESET_TO_ROLE.get(preset)
+}
 export type RoleBudgets = Readonly<Record<Thoroughness, number>>
 export type Budgets = Readonly<Record<OrchestrationRole, RoleBudgets>>
 export type BudgetOverrides = Partial<Record<OrchestrationRole, Partial<Record<Thoroughness, number>>>>
@@ -107,7 +137,6 @@ export interface PluginConfigInput {
 
 /** Validated configuration consumed by the plugin runtime. */
 export interface ResolvedConfig {
-  readonly exploreRoute: Readonly<{ provider: string; model: string }> | undefined
   readonly models: ResolvedModels
   readonly budgets: Budgets
   readonly reminders: ReminderConfig
@@ -157,7 +186,8 @@ export const Config: z<PluginConfigInput> = z.object({
   reminders: z.union([z.string(), ReminderOverrideSchema]).volatile(),
 }) as z<PluginConfigInput>
 
-function readVolatile<T>(value: MaybeVolatile<T> | undefined): T | undefined {
+/** Unwrap a Cordis `Volatile`-shaped live accessor or return a plain value as-is. */
+export function readVolatile<T>(value: MaybeVolatile<T> | undefined): T | undefined {
   if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
     return (value as { readonly get: () => T }).get()
   }
@@ -179,8 +209,24 @@ export function unwrapPluginConfig(raw: PluginConfigInput = {}): PluginConfig {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** Narrow an unknown value to a non-null plain record (excluding arrays). */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseRecordOverride(raw: unknown, label: string): Record<string, unknown> | undefined {
+  if (raw === undefined || raw === null) return undefined
+  let value = raw
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return undefined
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      throw new Error(`${label} must be valid JSON`)
+    }
+  }
+  if (!isRecord(value)) throw new Error(`${label} must be a JSON object`)
+  return value
 }
 
 function budgetValue(role: string, level: string, value: unknown): number {
@@ -199,17 +245,8 @@ function budgetValue(role: string, level: string, value: unknown): number {
  * @throws when a role, level, or value is outside the supported shape.
  */
 export function parseBudgetOverrides(raw: unknown): BudgetOverrides {
-  if (raw === undefined || raw === null) return {}
-  let value = raw
-  if (typeof raw === 'string') {
-    if (raw.trim() === '') return {}
-    try {
-      value = JSON.parse(raw)
-    } catch {
-      throw new Error('DSH_ROLES_BUDGETS must be valid JSON')
-    }
-  }
-  if (!isRecord(value)) throw new Error('DSH_ROLES_BUDGETS must be a JSON object')
+  const value = parseRecordOverride(raw, 'DSH_ROLES_BUDGETS')
+  if (value === undefined) return {}
   const overrides: Record<string, Partial<Record<string, number>>> = {}
   for (const [role, levels] of Object.entries(value)) {
     if (!(ORCHESTRATION_ROLES as readonly string[]).includes(role)) {
@@ -306,17 +343,8 @@ function parseRoleModelEntry(role: string, rawSpec: unknown): RoleModelRoute {
  * @returns checked overrides keyed by configurable role.
  */
 export function parseModelOverrides(raw: unknown): Partial<Record<ConfigurableModelRole, RoleModelRoute>> {
-  if (raw === undefined || raw === null) return {}
-  let value = raw
-  if (typeof raw === 'string') {
-    if (raw.trim() === '') return {}
-    try {
-      value = JSON.parse(raw)
-    } catch {
-      throw new Error('DSH_ROLES_MODELS must be valid JSON')
-    }
-  }
-  if (!isRecord(value)) throw new Error('DSH_ROLES_MODELS must be a JSON object')
+  const value = parseRecordOverride(raw, 'DSH_ROLES_MODELS')
+  if (value === undefined) return {}
   const overrides: Partial<Record<ConfigurableModelRole, RoleModelRoute>> = {}
   for (const [role, spec] of Object.entries(value)) {
     if (role === 'fork') {
@@ -349,17 +377,8 @@ function boundedInteger(field: string, value: unknown, min: number, max: number)
  * @returns checked partial override.
  */
 export function parseReminderOverrides(raw: unknown): ReminderOverrides {
-  if (raw === undefined || raw === null) return {}
-  let value = raw
-  if (typeof raw === 'string') {
-    if (raw.trim() === '') return {}
-    try {
-      value = JSON.parse(raw)
-    } catch {
-      throw new Error('DSH_ROLES_REMINDERS must be valid JSON')
-    }
-  }
-  if (!isRecord(value)) throw new Error('DSH_ROLES_REMINDERS must be a JSON object')
+  const value = parseRecordOverride(raw, 'DSH_ROLES_REMINDERS')
+  if (value === undefined) return {}
   for (const key of Object.keys(value)) {
     if (!ALLOWED_REMINDER_KEYS.has(key)) {
       throw new Error(`DSH_ROLES_REMINDERS: unknown key "${key}"`)
@@ -444,9 +463,6 @@ export function resolveOrchestrationConfig(
     plan: configModels.plan ?? envModels.plan,
     'dsh-code-guide': configModels['dsh-code-guide'] ?? envModels['dsh-code-guide'],
   })
-  const exploreRoute = models.explore?.provider !== undefined && models.explore?.model !== undefined
-    ? Object.freeze({ provider: models.explore.provider, model: models.explore.model })
-    : undefined
   const overrides = plain.budgets === undefined
     ? parseBudgetOverrides(env.DSH_ROLES_BUDGETS)
     : parseBudgetOverrides(plain.budgets)
@@ -454,7 +470,6 @@ export function resolveOrchestrationConfig(
     ? parseReminderOverrides(env.DSH_ROLES_REMINDERS)
     : parseReminderOverrides(plain.reminders)
   return Object.freeze({
-    exploreRoute,
     models,
     budgets: resolveBudgets(overrides),
     reminders: resolveReminders(reminderOverrides),

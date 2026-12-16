@@ -65,17 +65,19 @@ dsh plugin update dsh-roles@latest
 | `models` / `DSH_ROLES_MODELS` | 跟随主模型 | 按角色路由配置：`"provider/model"` 或 `{ provider, model, reasoningEffort, subagentProvider }`（不可覆盖 `fork`） |
 | `budgets` / `DSH_ROLES_BUDGETS` | `general-purpose: 8/16/28`，`explore`/`dsh-code-guide: 4/8/14`，`plan`/`fork: 5/10/18` | 按角色配置 `quick` / `standard` / `thorough` 步数预算（整数 `2..200`） |
 | `reminders` / `DSH_ROLES_REMINDERS` | `{ nudgeInspectionSteps: 3, maxNudges: 3, catalogRefreshTurns: 3 }` | 轮内委派提醒节奏（`nudgeInspectionSteps` `1..50`、`maxNudges` `0..20`）与角色目录周期刷新间隔（`catalogRefreshTurns` `0..50`） |
+| `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` | `900000`（15 分钟） | 内置 `oar-antigravity` 回退提供方单次委派的墙钟上限（`0` / `off` 表示不限制；整数 `30000..2147483647` 毫秒，每次运行实时读取） |
 
 ```sh
 DSH_ROLES_MODELS='{"explore":"deepseek/deepseek-chat","plan":{"provider":"openai","model":"gpt-5.4","reasoningEffort":"high"},"general-purpose":{"subagentProvider":"oar-antigravity"}}'
 DSH_ROLES_BUDGETS='{"explore":{"quick":3},"general-purpose":{"standard":20}}'
 DSH_ROLES_REMINDERS='{"nudgeInspectionSteps":4,"maxNudges":2,"catalogRefreshTurns":3}'
+DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS=1800000
 ```
 
 ### 外部子智能体运行时（OAR）
 
 - **Codex / Claude Code**：在 DSH Profile 中安装并配置官方插件 `@deepseek-ai/dsh-experimental-subagent-oar`（完成原生 CLI 登录），或安装独立子智能体插件（如 `@deepseek-ai/dsh-subagent-codex`、`@deepseek-ai/dsh-subagent-claude-code`），`dsh-roles` 会自动发现。
-- **Antigravity（`oar-antigravity`）**：检测到本机安装 `agy`（`>= 1.5.0`）时自动注册内置回退提供方；配置官方 OAR 插件后自动让位。仅当用户显式将角色路由到 `oar-antigravity` 时才会触发调用，并以 `agy acp --dangerously-skip-permissions` 非交互自动授权模式运行。
+- **Antigravity（`oar-antigravity`）**：检测到本机安装 `agy`（`>= 1.5.0`）时自动注册内置回退提供方；配置官方 OAR 插件后自动让位。仅当用户显式将角色路由到 `oar-antigravity` 时才会触发调用，并以 `agy acp --dangerously-skip-permissions` 非交互自动授权模式运行。单次委派默认墙钟上限为 15 分钟（可通过 `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` 调整或关闭）；超时将返回错误诊断，需要时可拆分任务或调大上限。
 
 ## 安全护栏
 

@@ -6,12 +6,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedSubagentStartRequest, SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import {
   ANTIGRAVITY_OAR_PROVIDER_NAME,
+  ANTIGRAVITY_TIMEOUT_ENV,
   DEFAULT_ANTIGRAVITY_TIMEOUT_MS,
   findAntigravityExecutable,
   hasOfficialAntigravityOar,
   isSupportedAntigravityVersion,
   parseAntigravityVersion,
   registerAntigravityOarFallback,
+  resolveAntigravityTimeoutMs,
   scrubAntigravityEnv,
   startAntigravityOarRun,
 } from '../src/antigravity.js'
@@ -255,8 +257,8 @@ describe('antigravity OAR fallback provider', () => {
     await run.dispose()
   })
 
-  it('enforces optional timeoutMs and settles with a timeout diagnostic', async () => {
-    expect(DEFAULT_ANTIGRAVITY_TIMEOUT_MS).toBe(5 * 60 * 1000)
+  it('enforces optional timeoutMs and settles with an actionable timeout diagnostic', async () => {
+    expect(DEFAULT_ANTIGRAVITY_TIMEOUT_MS).toBe(15 * 60 * 1000)
     const run = await startAntigravityOarRun(startRequest('slow work'), {
       command: mockAgyPath,
       env: { MOCK_ACP_MODE: 'hang' },
@@ -264,8 +266,51 @@ describe('antigravity OAR fallback provider', () => {
     })
     const result = await run.result
     expect(result.stopReason).toBe('error')
-    expect(result.diagnostic).toContain('timeout')
+    expect(result.diagnostic).toContain('timeout (120ms)')
+    expect(result.diagnostic).toContain('Split the task')
+    expect(result.diagnostic).toContain(ANTIGRAVITY_TIMEOUT_ENV)
     await run.dispose()
+  })
+
+  it('resolves timeout from explicit option, DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS env, or 15m default', () => {
+    expect(resolveAntigravityTimeoutMs(undefined, {})).toBe(15 * 60 * 1000)
+    expect(resolveAntigravityTimeoutMs(undefined, { [ANTIGRAVITY_TIMEOUT_ENV]: '   ' })).toBe(15 * 60 * 1000)
+    expect(resolveAntigravityTimeoutMs(undefined, { [ANTIGRAVITY_TIMEOUT_ENV]: '600000' })).toBe(600_000)
+    for (const raw of ['0', 'off', 'OFF', 'none', 'null']) {
+      expect(resolveAntigravityTimeoutMs(undefined, { [ANTIGRAVITY_TIMEOUT_ENV]: raw })).toBeNull()
+    }
+    // Explicit option overrides env even when env is malformed.
+    expect(resolveAntigravityTimeoutMs(null, { [ANTIGRAVITY_TIMEOUT_ENV]: 'invalid' })).toBeNull()
+    expect(resolveAntigravityTimeoutMs(120, { [ANTIGRAVITY_TIMEOUT_ENV]: 'invalid' })).toBe(120)
+
+    for (const bad of ['1000', '-1', '-0', '1.5', 'abc', '2147483648']) {
+      expect(() => resolveAntigravityTimeoutMs(undefined, { [ANTIGRAVITY_TIMEOUT_ENV]: bad }))
+        .toThrow(ANTIGRAVITY_TIMEOUT_ENV)
+    }
+  })
+
+  it('reads DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS live per run when timeoutMs is omitted', async () => {
+    const previous = process.env[ANTIGRAVITY_TIMEOUT_ENV]
+    try {
+      process.env[ANTIGRAVITY_TIMEOUT_ENV] = 'not-a-number'
+      await expect(startAntigravityOarRun(startRequest('hi'), {
+        command: mockAgyPath,
+      })).rejects.toThrow(ANTIGRAVITY_TIMEOUT_ENV)
+
+      process.env[ANTIGRAVITY_TIMEOUT_ENV] = 'off'
+      const run = await startAntigravityOarRun(startRequest('hello live env'), {
+        command: mockAgyPath,
+      })
+      const result = await run.result
+      expect(result).toEqual({
+        output: [{ type: 'text', text: 'Echo: hello live env' }],
+        stopReason: 'completed',
+      })
+      await run.dispose()
+    } finally {
+      if (previous === undefined) delete process.env[ANTIGRAVITY_TIMEOUT_ENV]
+      else process.env[ANTIGRAVITY_TIMEOUT_ENV] = previous
+    }
   })
 
   it('rejects unsupported agy CLI versions during installation check', async () => {

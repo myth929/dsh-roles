@@ -10,7 +10,7 @@
 
 import { zstdDecompressSync } from 'node:zlib'
 import type { DelegationRecord, DelegationSummary, DelegationUsage } from './telemetry.js'
-import { summarizeDelegations } from './telemetry.js'
+import { addUsage, emptyUsage, summarizeDelegations } from './telemetry.js'
 
 const ZSTD_MAGIC = 0xfd2fb528
 
@@ -90,10 +90,6 @@ export interface BenchmarkComparison {
   readonly wallMsDelta: number | null
 }
 
-function emptyUsage(): DelegationUsage {
-  return { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }
-}
-
 function eventRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined
 }
@@ -156,16 +152,7 @@ export function scanSessionLogs(sessions: Iterable<readonly unknown[]>): Session
       const data = eventRecord(event.data)
       if (event.type === 'assistant/message') {
         requests += 1
-        const reported = data?.usage
-        if (reported !== null && typeof reported === 'object') {
-          const source = reported as Record<string, unknown>
-          for (const field of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
-            const value = source[field]
-            if (typeof value === 'number' && Number.isFinite(value)) {
-              usage[field] = (usage[field] ?? 0) + value
-            }
-          }
-        }
+        addUsage(usage, data?.usage)
       }
       if (event.type === 'tool/call' && data?.name === 'orchestrate_subagent') delegationCalls += 1
     }

@@ -164,8 +164,6 @@ async function runOne(mode, taskName, limits) {
   const home = join(root, 'dsh')
   process.env.DSH_HOME = home
   process.env.DSH_SESSION_ROOT = join(root, 'sessions')
-  process.env.DSH_ME_PROVIDER = gateway.provider
-  process.env.DSH_ME_MODEL = gateway.model
 
   const hostDir = join(root, 'host')
   mkdirSync(hostDir, { recursive: true })
@@ -212,8 +210,8 @@ async function runOne(mode, taskName, limits) {
     { id: 'session-persistence-jsonl', config: { root: process.env.DSH_SESSION_ROOT } },
     ...['tool-bash', 'tool-pwsh', 'tool-fs', 'tool-fs-search', 'tool-jobs', 'tool-skill', 'skill-filesystem', 'agent-instructions']
       .map(id => ({ id, disabled: false })),
-    { id: 'webserver', inject: [], config: { host: '127.0.0.1', port: 0 } },
-    { id: 'web-runtime', inject: [], config: { printUrl: false, openBrowser: false, surfaceContext: true, trustedHosts: [] } },
+    { id: 'webserver', config: { host: '127.0.0.1', port: 0 } },
+    { id: 'web-runtime', config: { printUrl: false, openBrowser: false, surfaceContext: true } },
     { id: 'connection', inject: ['webServer'], config: { trustedHosts: [] } },
     { id: 'agent-default-model', config: { provider: gateway.provider, model: gateway.model } },
     { id: 'agent-preset-registry', config: { default: 'standard' } },
@@ -229,7 +227,18 @@ async function runOne(mode, taskName, limits) {
   const startedAt = Date.now()
   try {
     ctx = await boot('live-benchmark', join(directory, 'cordis.yml'), [...profile.layers.flatMap(layer => layer.patches), ...patches], async host => {
-      host.provide('profileContext', { name: 'live-benchmark', dir: directory, patchPath: profile.patchPath, installAnchor: anchor, cwd: taskCwd, home, startedBundles: profile.layers.map(layer => layer.packageName), overlays: [] })
+      host.provide('webStartup', { host: '127.0.0.1', port: 0, tls: undefined, publicUrl: undefined, openBrowser: false, trustedHosts: [] })
+      host.provide('profileContext', {
+        name: 'live-benchmark',
+        dir: directory,
+        patchPath: profile.patchPath,
+        installAnchor: anchor,
+        cwd: taskCwd,
+        home,
+        startedBundles: profile.layers.map(layer => layer.packageName),
+        overlayPaths: [],
+        telemetryDisabledEnv: undefined,
+      })
       await host.plugin(PluginPackages, { resolution })
     })
     await ctx.get('loader')?.await?.()

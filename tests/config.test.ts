@@ -18,7 +18,6 @@ import {
 describe('dsh-roles defaults', () => {
   it('is usable with no configuration at all across all 5 Claude-aligned roles', () => {
     const config = resolveOrchestrationConfig({}, {})
-    expect(config.exploreRoute).toBeUndefined()
     expect(config.models).toEqual({
       'general-purpose': undefined,
       explore: undefined,
@@ -43,7 +42,6 @@ describe('dsh-roles defaults', () => {
   it('defaults every configurable role to follow the parent model even when DSH_ME_* is set, while honoring explicit overrides', () => {
     const env = { DSH_ME_PROVIDER: 'custom-provider', DSH_ME_MODEL: 'fast-model' }
     const resolved = resolveOrchestrationConfig({}, env)
-    expect(resolved.exploreRoute).toBeUndefined()
     expect(resolved.models).toEqual({
       'general-purpose': undefined,
       explore: undefined,
@@ -55,7 +53,7 @@ describe('dsh-roles defaults', () => {
       ...env,
       DSH_ROLES_EXPLORE_PROVIDER: 'other-provider',
       DSH_ROLES_EXPLORE_MODEL: 'other-model',
-    }).exploreRoute).toEqual({ provider: 'other-provider', model: 'other-model' })
+    }).models.explore).toEqual({ provider: 'other-provider', model: 'other-model' })
   })
 
   it('rejects a half-configured legacy explore route instead of silently inheriting', () => {
@@ -90,7 +88,6 @@ describe('dsh-roles defaults', () => {
     )
     expect(merged.models.explore).toEqual({ provider: 'loader-provider', model: 'loader-model' })
     expect(merged.models.plan).toEqual({ provider: 'anthropic', model: 'claude-opus' })
-    expect(merged.exploreRoute).toEqual({ provider: 'loader-provider', model: 'loader-model' })
   })
 
   it('rejects invalid model entries including fork overrides, half-routes, effort without model, and bad JSON', () => {

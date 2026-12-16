@@ -76,7 +76,7 @@ export function startDelegation(input: {
     steps: 0,
     settled: false,
     budgetExhausted: false,
-    usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null },
+    usage: emptyUsage(),
   }
 }
 
@@ -132,7 +132,8 @@ export function settleDelegation(state: DelegationState, stopReason: string, end
   })
 }
 
-function emptyUsage(): DelegationUsage {
+/** Create a fresh usage accumulator with all counters unreported (`null`). */
+export function emptyUsage(): DelegationUsage {
   return { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }
 }
 

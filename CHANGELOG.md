@@ -5,6 +5,18 @@ All notable changes to `dsh-roles` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.5] - 2026-12-16
+
+### Fixed
+
+- **Raised the built-in `oar-antigravity` per-run deadline from 5 minutes to 15 minutes** (`DEFAULT_ANTIGRAVITY_TIMEOUT_MS`) and added live per-run override via `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` (`0` / `off` / `none` / `null` disables the limit; integer `30000..2147483647` ms), so multi-file reviews and investigations no longer time out mid-run without output. Timeout diagnostics now include the active limit and actionable guidance.
+- **Suppressed spurious mid-turn `dsh-roles/nudge` reminders while background delegations are running** (including `general-purpose` with `readOnly: true` and `background: true`), and stopped errored `orchestrate_subagent` calls from counting as active delegations.
+- **Aligned `scripts/live-benchmark.mjs` with DSH 0.3.0** (`webStartup` service and `profileContext.overlayPaths`) and scrubbed `DSH_ROLES_REMINDERS` / `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` in the smoke runner.
+
+### Changed
+
+- **Consolidated cross-iteration internals**: unified the role↔preset registry (`ROLE_PRESETS` / `ORCHESTRATION_PRESETS` / `presetForRole` / `roleForPreset`), shared `readVolatile` / `isRecord` / `iterLoaderEntries` / `emptyUsage` helpers, deduplicated JSON override parsing in `src/config.ts`, and removed dead legacy properties (`ResolvedConfig.exploreRoute`, unused `OrchestrationFormValues.budgets`, and stale comments).
+
 ## [0.0.4] - 2026-12-14
 
 ### Changed

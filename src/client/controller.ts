@@ -127,7 +127,6 @@ export interface OrchestrationFormValues {
   exploreProvider?: string
   exploreModel?: string
   models?: unknown
-  budgets?: unknown
 }
 
 export interface RoleDraft {

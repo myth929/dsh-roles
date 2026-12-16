@@ -21,6 +21,8 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import {
   DELEGATION_MAX_DEPTH,
   ORCHESTRATION_ROLES,
+  presetForRole,
+  roleForPreset,
   stepBudget,
   THOROUGHNESS_LEVELS,
 } from './config.js'
@@ -54,6 +56,7 @@ export interface PendingChildWorktreeRequest {
 /** One pre-registered child awaiting `agent/created` or settlement. */
 export interface PendingChild {
   readonly state: DelegationState
+  readonly parentId?: string
   readonly includeMcp: boolean
   readonly readOnly: boolean
   readonly isolation: IsolationMode
@@ -100,16 +103,7 @@ export interface ToolEnvironment {
   managedRoleOf?(agent: Agent): OrchestrationRole | undefined
   /** Resolve the optional official DSH `worktrees` service when installed. */
   getWorktreeService?(): WorktreeServiceLike | undefined
-  /** Whether the calling agent may see the tool at all. */
 }
-
-/** Presets mounted only for managed spawn children. */
-const MANAGED_PRESETS = new Set([
-  'dsh-roles-general-purpose',
-  'dsh-roles-explore',
-  'dsh-roles-plan',
-  'dsh-roles-guide',
-])
 
 /**
  * Decide whether one agent sees the orchestration tool. Root sessions see it;
@@ -126,8 +120,7 @@ export function orchestrationToolVisible(
 ): boolean {
   if (isRelayAgent(agent)) return false
   if (managedRole === 'fork') return true
-  const preset = effectiveAgentPreset(agent)
-  if (preset !== undefined && MANAGED_PRESETS.has(preset)) return false
+  if (roleForPreset(effectiveAgentPreset(agent)) !== undefined) return false
   try {
     return delegationDepthOf(agent) < DELEGATION_MAX_DEPTH
   } catch {
@@ -193,21 +186,6 @@ function recordCallerExternalCatalog(parent: Agent, childId: SessionId, label: s
     })
   } catch {
     // Ignore sessions that do not support appending catalog events (e.g. lightweight test stubs).
-  }
-}
-
-function presetForRole(role: OrchestrationRole): string | undefined {
-  switch (role) {
-    case 'general-purpose':
-      return 'dsh-roles-general-purpose'
-    case 'explore':
-      return 'dsh-roles-explore'
-    case 'plan':
-      return 'dsh-roles-plan'
-    case 'dsh-code-guide':
-      return 'dsh-roles-guide'
-    case 'fork':
-      return undefined
   }
 }
 
@@ -554,6 +532,7 @@ export function createOrchestrationTool(ctx: Context, env: ToolEnvironment): Too
       })
       const pendingChild: PendingChild = {
         state,
+        parentId: parent.id,
         includeMcp,
         readOnly,
         isolation,

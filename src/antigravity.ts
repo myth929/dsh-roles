@@ -33,6 +33,8 @@ import type {
   SubagentRun,
   SubagentStopReason,
 } from '@deepseek-ai/dsh-subagent'
+import { isRecord, readVolatile } from './config.js'
+import { iterLoaderEntries } from './guide.js'
 
 /** Default provider name registered on `ctx.subagents` to align with `oar-codex` / `oar-claude`. */
 export const ANTIGRAVITY_OAR_PROVIDER_NAME = 'oar-antigravity'
@@ -40,8 +42,14 @@ export const ANTIGRAVITY_OAR_PROVIDER_NAME = 'oar-antigravity'
 /** Minimum `agy` CLI version with native `agy acp` support. */
 export const ANTIGRAVITY_MIN_VERSION = Object.freeze([1, 5, 0] as const)
 
-/** Default per-turn timeout (5 minutes) guarding against runaway external ACP runs. */
-export const DEFAULT_ANTIGRAVITY_TIMEOUT_MS = 5 * 60 * 1000
+/** Default per-turn timeout (15 minutes) guarding against runaway external ACP runs. */
+export const DEFAULT_ANTIGRAVITY_TIMEOUT_MS = 15 * 60 * 1000
+
+/** Shortest accepted non-zero env override; smaller values are almost certainly typos. */
+export const MIN_ANTIGRAVITY_TIMEOUT_MS = 30_000
+
+/** Optional environment override for the built-in `oar-antigravity` per-run deadline (`0` / `off` disables it). */
+export const ANTIGRAVITY_TIMEOUT_ENV = 'DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS'
 
 const ACP_PROTOCOL_VERSION = 1
 const PACKAGE_VERSION: string = (() => {
@@ -51,7 +59,7 @@ const PACKAGE_VERSION: string = (() => {
   } catch {
     // Fall back when running outside a packaged checkout.
   }
-  return '0.0.1'
+  return '0.0.0'
 })()
 const HANDSHAKE_TIMEOUT_MS = 30_000
 const CLOSE_TIMEOUT_MS = 2_000
@@ -71,7 +79,7 @@ export interface AntigravityOarOptions {
   readonly launchArgs?: readonly string[]
   /** Explicit environment entries merged after scrubbing `DSH_*` and credential-shaped variables. */
   readonly env?: Readonly<Record<string, string | null>>
-  /** Optional turn deadline in milliseconds after startup; omitted defaults to {@link DEFAULT_ANTIGRAVITY_TIMEOUT_MS}, `null` disables the timeout. */
+  /** Optional turn deadline in milliseconds after startup; omitted reads `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` then defaults to {@link DEFAULT_ANTIGRAVITY_TIMEOUT_MS}, `null` disables the timeout. */
   readonly timeoutMs?: number | null
   /** Safe diagnostic sink invoked on failure; must not throw. */
   readonly onError?: (error: Error, stopReason: SubagentStopReason) => void
@@ -272,8 +280,47 @@ function textTask(prompt: readonly ContentBlock[]): string {
   return texts.join('')
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+/**
+ * Resolve the effective per-run deadline for `oar-antigravity`:
+ * 1. explicit `options.timeoutMs` (`null` disables, positive integer enforces exact ms);
+ * 2. live `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` env var (`0` / `off` / `none` / `null` disables,
+ *    or integer between {@link MIN_ANTIGRAVITY_TIMEOUT_MS} and `2_147_483_647`);
+ * 3. {@link DEFAULT_ANTIGRAVITY_TIMEOUT_MS} (15 minutes).
+ */
+export function resolveAntigravityTimeoutMs(
+  explicit?: number | null,
+  env: NodeJS.ProcessEnv = process.env,
+): number | null {
+  if (explicit !== undefined) {
+    if (explicit === null) return null
+    assertPositiveFinite('oar-antigravity', 'timeoutMs', explicit)
+    if (explicit > MAX_TIMER_DELAY_MS) {
+      throw new Error(`oar-antigravity: timeoutMs must be no greater than ${MAX_TIMER_DELAY_MS}`)
+    }
+    return explicit
+  }
+  const raw = env[ANTIGRAVITY_TIMEOUT_ENV]
+  if (raw === undefined) return DEFAULT_ANTIGRAVITY_TIMEOUT_MS
+  const text = raw.trim().toLowerCase()
+  if (text === '') return DEFAULT_ANTIGRAVITY_TIMEOUT_MS
+  if (text === '0' || text === 'off' || text === 'none' || text === 'null') return null
+  const parsed = Number(text)
+  if (
+    !Number.isSafeInteger(parsed)
+    || parsed < MIN_ANTIGRAVITY_TIMEOUT_MS
+    || parsed > MAX_TIMER_DELAY_MS
+  ) {
+    throw new Error(
+      `oar-antigravity: ${ANTIGRAVITY_TIMEOUT_ENV} must be 0/off (no limit) or a millisecond integer between ${MIN_ANTIGRAVITY_TIMEOUT_MS} and ${MAX_TIMER_DELAY_MS}`,
+    )
+  }
+  return parsed
+}
+
+function formatTimeoutLimit(ms: number): string {
+  if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000}m`
+  if (ms >= 1_000 && ms % 1_000 === 0) return `${ms / 1_000}s`
+  return `${ms}ms`
 }
 
 function extractTextContent(value: unknown): string | undefined {
@@ -503,13 +550,7 @@ export async function startAntigravityOarRun(
   if (request.signal.aborted) throw new AntigravityOarFailure('startup', 'cancelled')
   const cwd = assertUsableCwd('oar-antigravity', 'child cwd', request.cwd)
 
-  const effectiveTimeoutMs = options.timeoutMs === undefined ? DEFAULT_ANTIGRAVITY_TIMEOUT_MS : options.timeoutMs
-  if (effectiveTimeoutMs !== null) {
-    assertPositiveFinite('oar-antigravity', 'timeoutMs', effectiveTimeoutMs)
-    if (effectiveTimeoutMs > MAX_TIMER_DELAY_MS) {
-      throw new Error(`oar-antigravity: timeoutMs must be no greater than ${MAX_TIMER_DELAY_MS}`)
-    }
-  }
+  const effectiveTimeoutMs = resolveAntigravityTimeoutMs(options.timeoutMs)
 
   const childEnv = scrubAntigravityEnv(process.env, options.env)
   const command = findAntigravityExecutable({ command: options.command, env: process.env })
@@ -613,7 +654,9 @@ export async function startAntigravityOarRun(
       output: collectOutput(),
       stopReason: reason === 'cancelled' ? 'aborted' : 'error',
       ...(reason === 'timeout'
-        ? { diagnostic: 'OAR subagent exceeded its execution timeout. Increase timeoutMs or use a smaller task.' }
+        ? {
+            diagnostic: `OAR subagent exceeded its execution timeout (${formatTimeoutLimit(effectiveTimeoutMs!)}). Split the task into smaller focused delegations, or raise/disable the limit via ${ANTIGRAVITY_TIMEOUT_ENV} (0 or off disables it).`,
+          }
         : {}),
     })
     try {
@@ -704,21 +747,6 @@ export function createAntigravityOarProvider(options: AntigravityOarOptions = {}
   }
 }
 
-interface LoaderEntryLike {
-  readonly disabled?: boolean
-  readonly options?: {
-    readonly name?: unknown
-    readonly config?: unknown
-  }
-}
-
-function unwrapMaybeVolatile(value: unknown): unknown {
-  if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
-    return (value as { readonly get: () => unknown }).get()
-  }
-  return value
-}
-
 /**
  * Check whether the host already has an official `oar-antigravity` provider
  * registered or declared in Loader entries (so our built-in fallback yields cleanly).
@@ -735,23 +763,13 @@ export function hasOfficialAntigravityOar(
   } catch {
     // Ignore registry inspection errors.
   }
-  try {
-    const root = (ctx as unknown as { root?: Context }).root ?? ctx
-    const getter = root as unknown as { get?(key: string): unknown; loader?: unknown }
-    const loader = (typeof getter.get === 'function' ? getter.get('loader') : undefined) ?? getter.loader
-    if (loader === null || typeof loader !== 'object' || typeof (loader as { entries?: unknown }).entries !== 'function') {
-      return false
-    }
-    for (const entry of (loader as { entries(): Iterable<LoaderEntryLike> }).entries()) {
-      if (entry.disabled === true) continue
-      if (entry.options?.name !== '@deepseek-ai/dsh-experimental-subagent-oar') continue
-      const cfg = isRecord(entry.options.config) ? entry.options.config : undefined
-      const configuredName = nonBlank(unwrapMaybeVolatile(cfg?.providerName)) ?? 'oar'
-      const configuredRuntime = nonBlank(unwrapMaybeVolatile(cfg?.runtime))
-      if (configuredName === providerName || configuredRuntime === 'antigravity') return true
-    }
-  } catch {
-    // Ignore loader inspection errors.
+  for (const entry of iterLoaderEntries(ctx)) {
+    if (entry.disabled === true) continue
+    if (entry.options?.name !== '@deepseek-ai/dsh-experimental-subagent-oar') continue
+    const cfg = isRecord(entry.options.config) ? entry.options.config : undefined
+    const configuredName = nonBlank(readVolatile(cfg?.providerName)) ?? 'oar'
+    const configuredRuntime = nonBlank(readVolatile(cfg?.runtime))
+    if (configuredName === providerName || configuredRuntime === 'antigravity') return true
   }
   return false
 }

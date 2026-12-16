@@ -28,6 +28,8 @@ for (const key of [
   'DSH_ROLES_EXPLORE_MODEL',
   'DSH_ROLES_MODELS',
   'DSH_ROLES_BUDGETS',
+  'DSH_ROLES_REMINDERS',
+  'DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS',
 ]) {
   delete process.env[key]
 }

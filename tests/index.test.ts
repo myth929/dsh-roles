@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ResolvedSubagentStartRequest, SubagentProvider } from '@deepseek-ai/dsh-subagent'
+import type { ToolDefinition, ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { ANTIGRAVITY_OAR_PROVIDER_NAME, ANTIGRAVITY_TIMEOUT_ENV } from '../src/antigravity.js'
 import {
   apply,
   GUIDANCE_SECTION_NAME,
@@ -216,6 +218,162 @@ describe('root scheduling guidance', () => {
       expect(worktreeCreate).toHaveBeenCalledTimes(1)
     } finally {
       rmSync(repoRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('wires oar-antigravity fallback with live env deadline and suppresses mid-turn nudges while a background child is running', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'dsh-roles-index-live-'))
+    const stubBin = join(tempDir, 'fake-agy')
+    writeFileSync(stubBin, '#!/usr/bin/env node\nprocess.exit(0)\n', 'utf8')
+    chmodSync(stubBin, 0o755)
+    const previousBin = process.env.OAR_ANTIGRAVITY_BIN
+    const previousTimeout = process.env[ANTIGRAVITY_TIMEOUT_ENV]
+    try {
+      process.env.OAR_ANTIGRAVITY_BIN = stubBin
+      const hostListeners = new Map<string, (...args: any[]) => any>()
+      const scopeListeners = new Map<string, (...args: any[]) => any>()
+      const providers = new Map<string, SubagentProvider>()
+      let registeredTool: ToolDefinition | undefined
+      let settleBackground!: (value: { output: []; stopReason: 'completed' }) => void
+      const backgroundResult = new Promise<{ output: []; stopReason: 'completed' }>((resolve) => {
+        settleBackground = resolve
+      })
+
+      const hostCtx = {
+        logger: { info: vi.fn(), warn: vi.fn() },
+        effect: vi.fn((fn: () => unknown) => { fn() }),
+        on: vi.fn((event: string, listener: (...args: any[]) => any) => {
+          hostListeners.set(event, listener)
+          return () => { hostListeners.delete(event) }
+        }),
+        inject: vi.fn((deps: readonly string[], fn: (scope: any) => void) => {
+          if (!deps.includes('tools')) return () => {}
+          fn({
+            tools: {
+              register: vi.fn((def: ToolDefinition) => { registeredTool = def; return () => {} }),
+              get: vi.fn(() => registeredTool),
+            },
+            subagents: {
+              getProvider: vi.fn((name: string) => providers.get(name)),
+              registerProvider: vi.fn((provider: SubagentProvider) => {
+                providers.set(provider.name, provider)
+                return () => { providers.delete(provider.name) }
+              }),
+              startActivation: vi.fn(async () => ({
+                childId: 'bg-child-1',
+                name: 'bg-reviewer',
+                result: backgroundResult,
+                dispose: vi.fn(async () => {}),
+              })),
+            },
+            systemPrompt: {
+              section: vi.fn(() => () => {}),
+              getSectionOrder: vi.fn(() => 10),
+            },
+            on: vi.fn((event: string, listener: (...args: any[]) => any) => {
+              scopeListeners.set(event, listener)
+              return () => { scopeListeners.delete(event) }
+            }),
+            effect: vi.fn((cb: () => unknown) => { cb() }),
+            logger: { info: vi.fn(), warn: vi.fn() },
+            get: vi.fn(() => undefined),
+          })
+          return () => {}
+        }),
+        get: vi.fn(() => undefined),
+      } as unknown as Context
+
+      apply(hostCtx, {
+        models: { 'general-purpose': { subagentProvider: ANTIGRAVITY_OAR_PROVIDER_NAME } },
+        reminders: { nudgeInspectionSteps: 2, maxNudges: 2, catalogRefreshTurns: 0 },
+      })
+
+      // 1. Registered fallback provider reads DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS live per start().
+      const fallback = providers.get(ANTIGRAVITY_OAR_PROVIDER_NAME)
+      expect(fallback?.start).toBeTypeOf('function')
+      process.env[ANTIGRAVITY_TIMEOUT_ENV] = 'invalid-live'
+      await expect(fallback!.start!({
+        provider: ANTIGRAVITY_OAR_PROVIDER_NAME,
+        prompt: [{ type: 'text', text: 'check' }],
+        cwd: tempDir,
+        signal: new AbortController().signal,
+      } as unknown as ResolvedSubagentStartRequest)).rejects.toThrow(ANTIGRAVITY_TIMEOUT_ENV)
+
+      // 2. Starting a background readOnly general-purpose child suppresses nudges until settlement.
+      const parent = {
+        id: 'parent-bg',
+        options: {},
+        session: {
+          id: 'parent-bg',
+          header: { version: 4, id: 'parent-bg', createdAt: 0, isSeeded: false, cwd: tempDir },
+        },
+      } as unknown as Agent
+      const preStep = scopeListeners.get('agent/pre-step')!
+      const postExec = scopeListeners.get('tools/post-execute')!
+      const userMsg = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'review' }], source: { kind: 'user' } }
+
+      await preStep({ agent: parent, messages: [userMsg], step: 1, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [userMsg] }))
+      const activation = await registeredTool!.execute({
+        role: 'general-purpose',
+        readOnly: true,
+        background: true,
+        description: 'review diff',
+        prompt: 'Review the diff.',
+      }, {
+        callId: 'call-bg-1',
+        rootCallId: 'call-bg-1',
+        name: 'orchestrate_subagent',
+        arguments: {},
+        agent: parent,
+        signal: new AbortController().signal,
+        token: Symbol('exec'),
+        deferContext: vi.fn(),
+        concludeTurn: vi.fn(),
+      } as unknown as ToolRunContext)
+      expect(activation).toMatchObject({ kind: 'activation', name: 'bg-reviewer' })
+
+      await postExec(
+        { callId: 'call-bg-1', rootCallId: 'call-bg-1', name: 'orchestrate_subagent', arguments: { role: 'general-purpose', readOnly: true, background: true }, agent: parent, signal: new AbortController().signal, token: Symbol('exec') } as unknown as ToolExecution,
+        { content: [], isError: false },
+        async () => ({ kind: 'accept' }),
+      )
+
+      // While the background child is still in flight, inline bash steps must NOT trigger nudges.
+      for (const step of [2, 3, 4]) {
+        await preStep({ agent: parent, messages: [], step, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+        const res = await postExec(
+          { callId: `b-${step}`, rootCallId: `b-${step}`, name: 'bash', arguments: {}, agent: parent, signal: new AbortController().signal, token: Symbol('exec') } as unknown as ToolExecution,
+          { content: [], isError: false },
+          async () => ({ kind: 'accept' }),
+        )
+        expect(res.additionalContexts).toBeUndefined()
+      }
+
+      // Once the background child settles, a sustained inline loop resumes nudging.
+      settleBackground({ output: [], stopReason: 'completed' })
+      await backgroundResult
+      await Promise.resolve()
+
+      await preStep({ agent: parent, messages: [], step: 5, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+      expect((await postExec(
+        { callId: 'b-5', rootCallId: 'b-5', name: 'bash', arguments: {}, agent: parent, signal: new AbortController().signal, token: Symbol('exec') } as unknown as ToolExecution,
+        { content: [], isError: false },
+        async () => ({ kind: 'accept' }),
+      )).additionalContexts).toBeUndefined()
+
+      await preStep({ agent: parent, messages: [], step: 6, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+      const resumed = await postExec(
+        { callId: 'b-6', rootCallId: 'b-6', name: 'bash', arguments: {}, agent: parent, signal: new AbortController().signal, token: Symbol('exec') } as unknown as ToolExecution,
+        { content: [], isError: false },
+        async () => ({ kind: 'accept' }),
+      )
+      expect(resumed.additionalContexts).toHaveLength(1)
+    } finally {
+      if (previousBin === undefined) delete process.env.OAR_ANTIGRAVITY_BIN
+      else process.env.OAR_ANTIGRAVITY_BIN = previousBin
+      if (previousTimeout === undefined) delete process.env[ANTIGRAVITY_TIMEOUT_ENV]
+      else process.env[ANTIGRAVITY_TIMEOUT_ENV] = previousTimeout
+      rmSync(tempDir, { recursive: true, force: true })
     }
   })
 })

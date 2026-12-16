@@ -563,4 +563,58 @@ describe('native DSH delegation reminders', () => {
     const nudged = await postExec(toolExec(root, 'edit'), { content: [], isError: false }, async () => ({ kind: 'accept' }))
     expect(nudged.additionalContexts).toHaveLength(1)
   })
+
+  it('suppresses nudges while a background read-only delegation is in flight and ignores errored orchestration calls', async () => {
+    const dedicatedConfig = resolveOrchestrationConfig({
+      models: { 'general-purpose': { subagentProvider: 'oar-antigravity' } },
+      reminders: { nudgeInspectionSteps: 2, maxNudges: 2, catalogRefreshTurns: 0 },
+    }, {})
+    const tool = { name: ORCHESTRATION_TOOL_NAME } as ToolDefinition
+    const { ctx, listeners } = makeHostContext(tool)
+    const root = makeAgent('root-bg-ro')
+    installDelegationReminders(ctx, {
+      tool,
+      isEligibleRoot: () => true,
+      getConfig: () => dedicatedConfig,
+    })
+    const preStep = listeners.get('agent/pre-step')!
+    const postExec = listeners.get('tools/post-execute')!
+
+    // Failed orchestrate_subagent call must not suppress nudges or inflate background count.
+    await preStep({ agent: root, messages: [userPrompt('review branch')], step: 1, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [userPrompt('review branch')] }))
+    await postExec(toolExec(root, ORCHESTRATION_TOOL_NAME, { role: 'general-purpose', background: true }), { content: [], isError: true }, async () => ({ kind: 'accept' }))
+    await postExec(toolExec(root, 'bash'), { content: [], isError: false }, async () => ({ kind: 'accept' }))
+    await preStep({ agent: root, messages: [], step: 2, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+    const afterFailedCall = await postExec(toolExec(root, 'bash'), { content: [], isError: false }, async () => ({ kind: 'accept' }))
+    expect(afterFailedCall.additionalContexts).toHaveLength(1)
+
+    // Launch two background read-only general-purpose workers in a new turn -> no nudges while in flight.
+    await preStep({ agent: root, messages: [userPrompt('parallel review')], step: 1, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [userPrompt('parallel review')] }))
+    await postExec(toolExec(root, ORCHESTRATION_TOOL_NAME, { role: 'general-purpose', readOnly: true, background: true }), { content: [], isError: false }, async () => ({ kind: 'accept' }))
+    await postExec(toolExec(root, ORCHESTRATION_TOOL_NAME, { role: 'general-purpose', readOnly: true, background: true }), { content: [], isError: false }, async () => ({ kind: 'accept' }))
+
+    for (const step of [2, 3, 4]) {
+      await preStep({ agent: root, messages: [], step, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+      expect((await postExec(toolExec(root, 'bash'), { content: [], isError: false }, async () => ({ kind: 'accept' }))).additionalContexts).toBeUndefined()
+    }
+
+    // One worker settles -> one still in flight, so still silent.
+    const settledMsg = {
+      id: 'settled-1',
+      role: 'user',
+      content: [{ type: 'text', text: 'done 1' }],
+      source: { kind: 'subagent-settled', form: 'notice' },
+    } as unknown as UserMessage
+    await preStep({ agent: root, messages: [settledMsg], step: 5, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [settledMsg] }))
+    expect((await postExec(toolExec(root, 'bash'), { content: [], isError: false }, async () => ({ kind: 'accept' }))).additionalContexts).toBeUndefined()
+    await preStep({ agent: root, messages: [], step: 6, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+    expect((await postExec(toolExec(root, 'bash'), { content: [], isError: false }, async () => ({ kind: 'accept' }))).additionalContexts).toBeUndefined()
+
+    // Second worker settles -> subsequent sustained inline loop resumes nudging.
+    await preStep({ agent: root, messages: [settledMsg], step: 7, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [settledMsg] }))
+    expect((await postExec(toolExec(root, 'read'), { content: [], isError: false }, async () => ({ kind: 'accept' }))).additionalContexts).toBeUndefined()
+    await preStep({ agent: root, messages: [], step: 8, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+    const nudgedAfterBothSettled = await postExec(toolExec(root, 'edit'), { content: [], isError: false }, async () => ({ kind: 'accept' }))
+    expect(nudgedAfterBothSettled.additionalContexts).toHaveLength(1)
+  })
 })

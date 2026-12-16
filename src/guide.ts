@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
-import { CONFIGURABLE_MODEL_ROLES } from './config.js'
+import { CONFIGURABLE_MODEL_ROLES, isRecord, readVolatile } from './config.js'
 import type { ResolvedConfig } from './config.js'
 
 /** Read-only tool subset allowed for `dsh-code-guide` children. */
@@ -200,7 +200,8 @@ interface LoaderProviderMeta {
   readonly model?: string
 }
 
-interface LoaderEntryView {
+/** Duck-typed view of one Loader entry returned by `ctx.root.get('loader').entries()`. */
+export interface LoaderEntryView {
   readonly disabled?: boolean
   readonly options?: {
     readonly id?: unknown
@@ -209,47 +210,45 @@ interface LoaderEntryView {
   }
 }
 
-function unwrapCell(value: unknown): unknown {
-  if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
-    return (value as { readonly get: () => unknown }).get()
-  }
-  return value
-}
-
-function readStringField(record: Record<string, unknown>, key: string): string | undefined {
-  const value = unwrapCell(record[key])
-  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
-}
-
-function collectLoaderProviderMeta(ctx: Context): ReadonlyMap<string, LoaderProviderMeta> {
-  const result = new Map<string, LoaderProviderMeta>()
+/**
+ * Safely snapshot enabled/disabled Cordis Loader entries from the root context.
+ * Returns an empty array when the host has no Loader service.
+ */
+export function iterLoaderEntries(ctx: Context): readonly LoaderEntryView[] {
   try {
     const root = (ctx as unknown as { root?: Context }).root ?? ctx
     const getter = root as unknown as { get?(key: string): unknown; loader?: unknown }
     const loader = (typeof getter.get === 'function' ? getter.get('loader') : undefined) ?? getter.loader
     if (loader === null || typeof loader !== 'object' || typeof (loader as { entries?: unknown }).entries !== 'function') {
-      return result
+      return []
     }
-    const entries = (loader as { entries(): Iterable<LoaderEntryView> }).entries()
-    for (const entry of entries) {
-      if (entry.disabled === true) continue
-      const moduleName = typeof entry.options?.name === 'string' ? entry.options.name : undefined
-      const cfg = entry.options?.config !== null && typeof entry.options?.config === 'object'
-        ? entry.options.config as Record<string, unknown>
-        : undefined
-      let providerName = cfg ? readStringField(cfg, 'providerName') : undefined
-      if (providerName === undefined) {
-        if (moduleName === '@deepseek-ai/dsh-experimental-subagent-oar') providerName = 'oar'
-        else if (moduleName === '@deepseek-ai/dsh-subagent-codex') providerName = 'codex'
-        else if (moduleName === '@deepseek-ai/dsh-subagent-claude-code') providerName = 'claude-code'
-      }
-      if (providerName === undefined) continue
-      const runtime = cfg ? readStringField(cfg, 'runtime') : undefined
-      const model = cfg ? readStringField(cfg, 'model') : undefined
-      result.set(providerName, { moduleName, runtime, model })
-    }
+    return [...(loader as { entries(): Iterable<LoaderEntryView> }).entries()]
   } catch {
-    // Ignore loader introspection errors; known/configured candidates remain discoverable.
+    return []
+  }
+}
+
+function readStringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = readVolatile(record[key])
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function collectLoaderProviderMeta(ctx: Context): ReadonlyMap<string, LoaderProviderMeta> {
+  const result = new Map<string, LoaderProviderMeta>()
+  for (const entry of iterLoaderEntries(ctx)) {
+    if (entry.disabled === true) continue
+    const moduleName = typeof entry.options?.name === 'string' ? entry.options.name : undefined
+    const cfg = isRecord(entry.options?.config) ? entry.options.config : undefined
+    let providerName = cfg ? readStringField(cfg, 'providerName') : undefined
+    if (providerName === undefined) {
+      if (moduleName === '@deepseek-ai/dsh-experimental-subagent-oar') providerName = 'oar'
+      else if (moduleName === '@deepseek-ai/dsh-subagent-codex') providerName = 'codex'
+      else if (moduleName === '@deepseek-ai/dsh-subagent-claude-code') providerName = 'claude-code'
+    }
+    if (providerName === undefined) continue
+    const runtime = cfg ? readStringField(cfg, 'runtime') : undefined
+    const model = cfg ? readStringField(cfg, 'model') : undefined
+    result.set(providerName, { moduleName, runtime, model })
   }
   return result
 }

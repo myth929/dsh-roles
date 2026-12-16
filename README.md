@@ -65,17 +65,19 @@ Open **Plugins → dsh-roles** to assign any configurable role (`general-purpose
 | `models` / `DSH_ROLES_MODELS` | Follow parent model | Per-role route map: `"provider/model"` or `{ provider, model, reasoningEffort, subagentProvider }` (`fork` cannot be overridden) |
 | `budgets` / `DSH_ROLES_BUDGETS` | `general-purpose: 8/16/28`, `explore`/`dsh-code-guide: 4/8/14`, `plan`/`fork: 5/10/18` | Per-role `quick` / `standard` / `thorough` step budgets (integer `2..200`) |
 | `reminders` / `DSH_ROLES_REMINDERS` | `{ nudgeInspectionSteps: 3, maxNudges: 3, catalogRefreshTurns: 3 }` | Mid-turn delegation nudge cadence (`nudgeInspectionSteps` `1..50`, `maxNudges` `0..20`) and periodic catalog refresh interval (`catalogRefreshTurns` `0..50`) |
+| `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS` | `900000` (15 min) | Per-run wall-clock deadline for the built-in `oar-antigravity` fallback provider (`0` / `off` disables the limit; integer `30000..2147483647` ms, read per run) |
 
 ```sh
 DSH_ROLES_MODELS='{"explore":"deepseek/deepseek-chat","plan":{"provider":"openai","model":"gpt-5.4","reasoningEffort":"high"},"general-purpose":{"subagentProvider":"oar-antigravity"}}'
 DSH_ROLES_BUDGETS='{"explore":{"quick":3},"general-purpose":{"standard":20}}'
 DSH_ROLES_REMINDERS='{"nudgeInspectionSteps":4,"maxNudges":2,"catalogRefreshTurns":3}'
+DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS=1800000
 ```
 
 ### External Subagent Runtimes (OAR)
 
 - **Codex / Claude Code**: Install and configure `@deepseek-ai/dsh-experimental-subagent-oar` (plus native CLI sign-in) or standalone plugins such as `@deepseek-ai/dsh-subagent-codex` / `@deepseek-ai/dsh-subagent-claude-code`; `dsh-roles` discovers registered providers automatically.
-- **Antigravity (`oar-antigravity`)**: Auto-registered as a built-in fallback whenever `agy` (`>= 1.5.0`) is detected locally, and yields automatically once configured in `@deepseek-ai/dsh-experimental-subagent-oar`. It is only invoked when you explicitly route a role to `oar-antigravity`, and runs `agy acp --dangerously-skip-permissions` with non-interactive permission auto-approval.
+- **Antigravity (`oar-antigravity`)**: Auto-registered as a built-in fallback whenever `agy` (`>= 1.5.0`) is detected locally, and yields automatically once configured in `@deepseek-ai/dsh-experimental-subagent-oar`. It is only invoked when you explicitly route a role to `oar-antigravity`, and runs `agy acp --dangerously-skip-permissions` with non-interactive permission auto-approval. Each delegated run defaults to a 15-minute wall-clock deadline (override or disable via `DSH_ROLES_ANTIGRAVITY_TIMEOUT_MS`); a timed-out run stops with an error diagnostic, so split large tasks or raise the limit when needed.
 
 ## Guardrails
 

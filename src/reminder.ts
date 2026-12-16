@@ -289,6 +289,7 @@ interface TurnInspectionState {
   inspectionSteps: number
   sawMutation: boolean
   delegated: boolean
+  activeBackgroundDelegations: number
   nudges: number
   nextNudgeAt: number
 }
@@ -298,6 +299,8 @@ export interface DelegationReminderOptions {
   readonly tool: ToolDefinition
   /** Whether the agent is an eligible native root (never a managed child or Relay). */
   isEligibleRoot(agent: Agent): boolean
+  /** Whether the root agent currently has one or more in-flight background delegations. */
+  readonly hasActiveDelegation?: (agent: Agent) => boolean
   /** Live configuration accessor supplying current role routes and reminder thresholds. */
   readonly getConfig?: () => ResolvedConfig
   /** Override for consecutive direct inspection steps between nudges (default 3). */
@@ -356,6 +359,7 @@ export function installDelegationReminders(ctx: Context, options: DelegationRemi
     inspectionSteps: 0,
     sawMutation: false,
     delegated: false,
+    activeBackgroundDelegations: 0,
     nudges: 0,
     nextNudgeAt: threshold,
   })
@@ -385,6 +389,10 @@ export function installDelegationReminders(ctx: Context, options: DelegationRemi
       const existing = states.get(agent)
       if (existing !== undefined) {
         existing.currentStep = step
+        const settledCount = messages.filter(message => message.source.kind === 'subagent-settled').length
+        if (settledCount > 0) {
+          existing.activeBackgroundDelegations = Math.max(0, existing.activeBackgroundDelegations - settledCount)
+        }
       } else {
         states.set(agent, freshState(step, threshold))
       }
@@ -416,7 +424,10 @@ export function installDelegationReminders(ctx: Context, options: DelegationRemi
     return decision
   }, { prepend: true })
 
-  const observePostExecute = (exec: ToolExecution): UserMessage | undefined => {
+  const observePostExecute = (
+    exec: ToolExecution,
+    result?: { readonly isError?: boolean },
+  ): UserMessage | undefined => {
     const agent = exec.agent
     if (agent === undefined || !isToolVisibleToRoot(agent)) return undefined
 
@@ -429,13 +440,21 @@ export function installDelegationReminders(ctx: Context, options: DelegationRemi
     }
 
     if (exec.name === ORCHESTRATION_TOOL_NAME) {
-      const callArgs = exec.arguments as { readonly role?: unknown; readonly readOnly?: unknown } | undefined
+      if (result?.isError === true) return undefined
+      const callArgs = exec.arguments as {
+        readonly role?: unknown
+        readonly readOnly?: unknown
+        readonly background?: unknown
+      } | undefined
       const rawRole = callArgs?.role
       const role = typeof rawRole === 'string' ? rawRole : 'general-purpose'
       const isReadOnlyGp = role === 'general-purpose' && callArgs?.readOnly === true
+      if (callArgs?.background === true) {
+        state.activeBackgroundDelegations += 1
+      }
       if (READ_ONLY_ROLES.has(role) || isReadOnlyGp) {
-        // Read-only delegation finished: clear the inline counter so a short 1-2 step
-        // follow-up stays silent, while a sustained inline loop afterward can still nudge.
+        // Read-only delegation started/finished: clear the inline counter so a short 1-2 step
+        // follow-up stays silent, while a sustained inline loop after completion can still nudge.
         state.inspectionSteps = 0
         state.sawMutation = false
         state.lastCountedStep = state.currentStep
@@ -445,9 +464,12 @@ export function installDelegationReminders(ctx: Context, options: DelegationRemi
       }
       return undefined
     }
+    const backgroundActive = options.hasActiveDelegation !== undefined
+      ? options.hasActiveDelegation(agent)
+      : state.activeBackgroundDelegations > 0
     const isMutation = isMutationTool(exec.name)
     const trackable = isInspectionTool(exec.name) || (gpRoute !== undefined && isMutation)
-    if (maxNudges === 0 || state.delegated || !trackable) {
+    if (maxNudges === 0 || state.delegated || backgroundActive || !trackable) {
       return undefined
     }
     if (isMutation) state.sawMutation = true
@@ -471,8 +493,8 @@ export function installDelegationReminders(ctx: Context, options: DelegationRemi
     })
   }
 
-  const disposePostExecute = ctx.on('tools/post-execute', async (exec, _result, next) => {
-    const reminder = observePostExecute(exec)
+  const disposePostExecute = ctx.on('tools/post-execute', async (exec, result, next) => {
+    const reminder = observePostExecute(exec, result)
     const downstream = await next()
     if (reminder === undefined) return downstream
     return {
